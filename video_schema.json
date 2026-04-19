@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "properties": {
+    "significant_timelines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "startTimestamp": {
+            "type": "integer",
+            "description": "It is the start of the epic scene that we need to extract."
+          },
+          "duration": {
+            "type": "integer",
+            "description": "It is the duration of the scene that we need to extract from the episode. MUST be between 30 - 60 seconds"
+          },
+          "summary": {
+            "type": "string",
+            "description": "Extract the summary of the scene that we are trying to show within atleast 350 words."
+          },
+          "commentary": {
+            "type": "string",
+            "description": "Generate the commentary to be added in the background of the clip to be cut from the episode. We need proper 350 to 400 words commentary to be added to the clip. The commentary should include what the characters are doing, wants to do next and what has happened earlier as precisely as possible. This should summarise everyhting and it should be in the range of the duration of the scene when we read it behind the scene. Add subtitles as well and return full text without '...'"
+          },
+          "caption_title": {
+            "type": "string",
+            "description": "Create an incredibly catchy, 3 to 6 word viral title for this specific subclip (e.g., 'The Epic Showdown', 'He Did NOT Expect That')."
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "An array of short string sentences breaking down the commentary into timed subtitle captions."
+          }
+        },
+        "required": [
+          "startTimestamp",
+          "duration",
+          "summary",
+          "commentary",
+          "caption_title",
+          "subtitles"
+        ]
+      }
+    }
+  },
+  "required": [
+    "significant_timelines"
+  ]
+}

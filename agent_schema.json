@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "Your textual response here"
+    },
+    "tool": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Must be 'tts', 'api_fetch', 'file_processor', 'video_processor', 'crew', or null"
+    },
+    "tool_args": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "Path to a file or directory for file_processor or video_processor"
+        },
+        "url": {
+          "type": "string",
+          "description": "Target URL for api_fetch tool"
+        },
+        "topic": {
+          "type": "string",
+          "description": "Research topic for crew orchestration"
+        }
+      }
+    }
+  },
+  "required": [
+    "text",
+    "tool",
+    "tool_args"
+  ]
+}
