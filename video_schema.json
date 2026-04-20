@@ -12,7 +12,7 @@
           },
           "duration": {
             "type": "integer",
-            "description": "It is the duration of the scene that we need to extract from the episode. MUST be between 30 - 60 seconds"
+            "description": "It is the duration of the scene that we need to extract from the episode. MUST be between 45 - 60 seconds"
           },
           "summary": {
             "type": "string",

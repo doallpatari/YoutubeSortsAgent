@@ -2,8 +2,8 @@ from services.agent_service import run_agent
 from services.tool_service import generate_tts, fetch_api, file_processor, process_video
 from loguru import logger
 
-def process_job(message: str, voice: bool):
-    logger.info(f"Starting process_job for message: '{message}' with voice={voice}")
+def process_job(message: str, voice: bool, upload: bool = False):
+    logger.info(f"Starting process_job for message: '{message}' with voice={voice}, upload={upload}")
     
     # Step 1: AI response
     logger.debug("Calling run_agent to get AI plan...")
@@ -118,9 +118,9 @@ def process_job(message: str, voice: bool):
                             video_output_dir = os.path.join(output_base, video_name)
                             os.makedirs(video_output_dir, exist_ok=True)
                             
-                            # Render clips — max 7 concurrent, rest queued
+                            # Render clips — max 2 concurrent, rest queued to prevent OOM
                             total = len(timelines)
-                            logger.info(f"[{vi+1}/{len(target_files)}] Rendering {total} clips (max 7 concurrent)...")
+                            logger.info(f"[{vi+1}/{len(target_files)}] Rendering {total} clips (max 2 concurrent)...")
                             
                             from concurrent.futures import ThreadPoolExecutor as RenderPool, as_completed as render_done
                             
@@ -128,12 +128,35 @@ def process_job(message: str, voice: bool):
                                 logger.info(f"[Render {idx+1}/{total}] {os.path.basename(video_file)}...")
                                 return render_video_clip(video_file, tl, output_dir=video_output_dir)
                             
-                            with RenderPool(max_workers=7) as render_executor:
+                            with RenderPool(max_workers=2) as render_executor:
                                 futures = {render_executor.submit(_render_one, i, tl): i for i, tl in enumerate(timelines)}
                                 for future in render_done(futures):
                                     try:
                                         out_path = future.result()
                                         local_rendered.append(out_path)
+                                        
+                                        # Auto-upload as Shorts if configured
+                                        if upload:
+                                            try:
+                                                from services.youtube_service import upload_short
+                                                # We use the title from the clip filename or timeline
+                                                tl_idx = futures[future]
+                                                c_title = timelines[tl_idx].get("caption_title", "Viral Clip")
+                                                c_desc = timelines[tl_idx].get("commentary", "")
+                                                
+                                                yt_url = upload_short(
+                                                    file_path=out_path,
+                                                    title=c_title,
+                                                    description=c_desc,
+                                                    privacy_status="private"  # Keep private initially for user safety
+                                                )
+                                                if yt_url:
+                                                    logger.success(f"[{c_title}] uploaded to YouTube => {yt_url}")
+                                            except Exception as ye:
+                                                logger.warning(f"YouTube upload failed or skipped: {ye}")
+                                        else:
+                                            logger.info(f"Upload flag is false, skipping YouTube upload for {out_path}.")
+                                            
                                     except Exception as e:
                                         logger.error(f"[Render] Clip failed: {e}")
                         

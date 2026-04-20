@@ -50,3 +50,8 @@ imageio-ffmpeg
 
 # Async
 aiofiles==23.2.1
+
+# YouTube Data API v3
+google-api-python-client==2.128.0
+google-auth-oauthlib==1.2.0
+google-auth-httplib2==0.2.0

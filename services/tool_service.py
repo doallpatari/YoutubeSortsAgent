@@ -7,6 +7,10 @@ from loguru import logger
 OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "output")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# Centralized music directory
+MUSIC_DIR = os.path.join(os.path.dirname(__file__), "..", "music")
+os.makedirs(MUSIC_DIR, exist_ok=True)
+
 # Import TTS if available
 try:
     from services.tts_service import text_to_speech
@@ -193,8 +197,9 @@ def process_video(filepath: str) -> str:
                             audio_transcript = "[Silence / Audio Too Short]"
                         else:
                             try:
-                                logger.info(f"[{t:.2f}s] Transcribing whisper snippet concurrently...")
-                                res = w_model.transcribe(temp_audio_file)
+                                logger.info(f"[{t:.2f}s] Transcribing whisper snippet sequentially...")
+                                with _whisper_lock:
+                                    res = w_model.transcribe(temp_audio_file)
                                 if res["text"].strip():
                                     audio_transcript = res["text"].strip()
                                 else:
@@ -297,7 +302,7 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
         start_val = timeline.get("startTimestamp", 0)
         dur_val = timeline.get("duration", 10)
         start = float(str(start_val).replace('s', ''))
-        dur = max(float(str(dur_val).replace('s', '')), 30)  # Enforce minimum 30 seconds
+        dur = max(float(str(dur_val).replace('s', '')), 45)  # Enforce minimum 45 seconds
         
         # 1. Generate Voiceover Audio
         commentary = timeline.get("commentary", "No commentary provided.")
@@ -307,9 +312,9 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
         voice_clip = AudioFileClip(tts_audio_path)
         actual_dur = voice_clip.duration
         
-        # 3. Extract Subclip — ensure at least 30 seconds
+        # 3. Extract Subclip — ensure at least 45 seconds
         base_clip = VideoFileClip(filepath)
-        clip_end = min(start + max(actual_dur, 30), base_clip.duration)
+        clip_end = min(start + max(actual_dur, 45), base_clip.duration)
         clip = base_clip.subclip(start, clip_end)
         
         # Smart audio ducking using native MoviePy segmentation (avoids numpy broadcasting bugs)
@@ -317,23 +322,83 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
             voice_end = min(voice_clip.duration, clip.audio.duration)
             
             # Lower volume for the part where AI narrates
-            ducked_part = clip.audio.subclip(0, voice_end).volumex(0.3)
+            ducked_part = clip.audio.subclip(0, voice_end).volumex(0.6)
             
             if voice_end < clip.audio.duration:
                 from moviepy.editor import concatenate_audioclips
-                # Keep normal volume for the rest of the clip
-                normal_part = clip.audio.subclip(voice_end, clip.audio.duration)
+                # Increase volume for the rest of the clip
+                normal_part = clip.audio.subclip(voice_end, clip.audio.duration).volumex(1.5)
                 bg_audio = concatenate_audioclips([ducked_part, normal_part])
             else:
                 bg_audio = ducked_part
-                
-            final_audio = CompositeAudioClip([bg_audio, voice_clip.set_start(0)])
         else:
-            final_audio = voice_clip
+            bg_audio = None
+            
+        # Loop background music at 9% volume
+        import glob
+        import random
+        from moviepy.audio.fx.all import audio_loop
+        
+        music_files = glob.glob(os.path.join(MUSIC_DIR, "*.mp3")) + glob.glob(os.path.join(MUSIC_DIR, "*.wav"))
+        bg_music_clip = None
+        base_music = None
+        
+        if music_files:
+            music_path = random.choice(music_files)
+            try:
+                base_music = AudioFileClip(music_path)
+                
+                # If the music track is longer than the video, grab a random snippet safely
+                if base_music.duration > clip.duration:
+                    # Provide an absolute 0.2s padding so it never rides the exact edge
+                    max_start = max(0, base_music.duration - clip.duration - 0.2)
+                    random_start = random.uniform(0, max_start)
+                    
+                    # Strictly bind the slice to stop at exact Track End to prevent float overflows
+                    end_time = min(base_music.duration, random_start + clip.duration)
+                    music_snippet = base_music.subclip(random_start, end_time)
+                    
+                    # Ensure it satisfies the full duration by patching micro-gaps with audio_loop
+                    bg_music_clip = audio_loop(music_snippet, duration=clip.duration).volumex(0.09)
+                    logger.info(f"Added safe random snippet ({random_start:.1f}s) of music from: {os.path.basename(music_path)} at 9% volume.")
+                else:
+                    # If the music track is shorter, loop it
+                    bg_music_clip = audio_loop(base_music, duration=clip.duration).volumex(0.09)
+                    logger.info(f"Looped background music from: {os.path.basename(music_path)} at 9% volume.")
+                    
+            except Exception as e:
+                logger.warning(f"Could not load background music: {e}")
+
+        # Combine all audio layers
+        audio_layers = []
+        if bg_audio:
+            audio_layers.append(bg_audio)
+        if bg_music_clip:
+            audio_layers.append(bg_music_clip.set_start(0))
+        # Add voiceover last so it's precisely placed
+        audio_layers.append(voice_clip.set_start(0))
+        
+        final_audio = CompositeAudioClip(audio_layers)
 
         clip = clip.set_audio(final_audio)
 
-        # 4. Burn In Subtitles using Pillow (ImageMagick Bypass)
+        # 4. Auto-Crop to 9:16 Vertical (YouTube Shorts format)
+        w, h = clip.size
+        # To avoid division by zero
+        if h > 0:
+            target_ratio = 9.0 / 16.0
+            current_ratio = w / h
+
+            if current_ratio > target_ratio:
+                # Video is too wide, crop the sides to focus on center
+                new_w = int(h * target_ratio)
+                clip = clip.crop(x_center=w/2, y_center=h/2, width=new_w, height=h)
+            elif current_ratio < target_ratio:
+                # Video is too tall, crop top/bottom
+                new_h = int(w / target_ratio)
+                clip = clip.crop(x_center=w/2, y_center=h/2, width=w, height=new_h)
+            
+        # 5. Burn In Subtitles using Pillow (ImageMagick Bypass)
         subtitles = timeline.get("subtitles", [])
         
         # Determine average subtitle duration
@@ -350,12 +415,6 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
                     sub_durations.append((sub, current_time, current_time + chunk_dur))
                     current_time += chunk_dur
         
-        try:
-            # Attempt to use a bold font on Windows, fallback if missing
-            font = ImageFont.truetype("arialbd.ttf", 48)
-        except IOError:
-            font = ImageFont.load_default()
-
         def add_subtitles(get_frame, t):
             """AI-styled subtitles: semi-transparent dark pill with white bold text."""
             frame = get_frame(t)
@@ -373,10 +432,24 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
             overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
             draw = ImageDraw.Draw(overlay)
             
-            # Measure text dimensions
-            bbox = draw.textbbox((0, 0), active_sub, font=font)
-            tw = bbox[2] - bbox[0]
-            th = bbox[3] - bbox[1]
+            # Dynamic Font Sizing: shrink the text until it fits within 90% of the screen width
+            max_width = img.width * 0.90
+            current_font_size = 46  # Starting large font size
+            
+            while True:
+                try:
+                    dynamic_font = ImageFont.truetype("arialbd.ttf", current_font_size)
+                except IOError:
+                    dynamic_font = ImageFont.load_default()
+                    break
+                    
+                bbox = draw.textbbox((0, 0), active_sub, font=dynamic_font)
+                tw = bbox[2] - bbox[0]
+                th = bbox[3] - bbox[1]
+                
+                if tw <= max_width or current_font_size <= 16:
+                    break
+                current_font_size -= 2
             
             # Semi-transparent rounded pill background
             pad_x, pad_y = 30, 15
@@ -395,8 +468,8 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
             tx = pill_x + pad_x
             ty = pill_y + pad_y
             # Subtle shadow for depth
-            draw.text((tx + 2, ty + 2), active_sub, font=font, fill=(0, 0, 0, 120))
-            draw.text((tx, ty), active_sub, font=font, fill=(255, 255, 255, 255))
+            draw.text((tx + 2, ty + 2), active_sub, font=dynamic_font, fill=(0, 0, 0, 120))
+            draw.text((tx, ty), active_sub, font=dynamic_font, fill=(255, 255, 255, 255))
             
             result = Image.alpha_composite(img, overlay).convert("RGB")
             return np.array(result)
@@ -444,6 +517,11 @@ def render_video_clip(filepath: str, timeline: dict, output_dir: str = None) -> 
         clip.close()
         base_clip.close()
         voice_clip.close()
+        if 'base_music' in locals() and base_music:
+            base_music.close()
+        if 'bg_music_clip' in locals() and bg_music_clip:
+            bg_music_clip.close()
+
         
         # Cleanup: remove TTS temp audio file after rendering
         try:

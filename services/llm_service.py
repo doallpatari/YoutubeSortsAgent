@@ -15,7 +15,7 @@ def ask_llm(prompt: str, format_schema: dict = None) -> str:
         payload["format"] = format_schema
 
     try:
-        res = requests.post(OLLAMA_URL, json=payload)
+        res = requests.post(OLLAMA_URL, json=payload, timeout=900)
         
         if res.status_code == 200:
             logger.success("Received 200 OK from LLM.")
@@ -37,7 +37,7 @@ def ask_vision_llm(prompt: str, base64_image: str) -> str:
     }
 
     try:
-        res = requests.post(OLLAMA_URL, json=payload)
+        res = requests.post(OLLAMA_URL, json=payload, timeout=900)
         
         if res.status_code == 200:
             logger.success("Received 200 OK from LlaVA.")
